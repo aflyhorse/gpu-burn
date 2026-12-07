@@ -104,6 +104,7 @@ double getTime() {
 }
 
 bool g_running = false;
+bool g_isTty = false;
 
 template <class T> class GPU_Test {
   public:
@@ -550,7 +551,10 @@ void listenClients(std::vector<int> clientFd, std::vector<pid_t> clientPid,
             float elapsed =
                 fminf((float)(thisTime - startTime) / (float)runTime * 100.0f,
                       100.0f);
-            printf("\r%.1f%%  ", elapsed);
+            if (g_isTty)
+                printf("\r\033[K%.1f%%  ", elapsed);
+            else
+                printf("%.1f%%  ", elapsed);
             printf("proc'd: ");
             for (size_t i = 0; i < clientCalcs.size(); ++i) {
                 printf("%d (%.0f Gflop/s) ", clientCalcs.at(i),
@@ -813,6 +817,10 @@ ssize_t decodeUSEMEM(const char *s) {
 }
 
 int main(int argc, char **argv) {
+    g_isTty = isatty(STDOUT_FILENO);
+    if (g_isTty)
+        setvbuf(stdout, NULL, _IONBF, 0);
+
     int runLength = 10;
     bool useDoubles = false;
     bool useTensorCores = false;
