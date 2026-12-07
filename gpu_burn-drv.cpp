@@ -509,6 +509,7 @@ void listenClients(std::vector<int> clientFd, std::vector<pid_t> clientPid,
     float nextReport = 10.0f;
     bool childReport = false;
     size_t lastProgressLog = 0;
+    int lastRows = 0; // physical rows occupied by the previous progress block
     while (
         (changeCount = select(maxHandle + 1, &waitHandles, NULL, NULL, NULL))) {
         size_t thisTime = time(0);
@@ -616,23 +617,33 @@ void listenClients(std::vector<int> clientFd, std::vector<pid_t> clientPid,
             if (g_isTty) {
                 int width = getTerminalWidth();
                 int maxlen = (width > 1) ? width - 1 : 79;
-                if ((int)off <= maxlen) {
-                    // Line fits: overwrite in place. \r alone is enough
-                    // because the line never wraps; pad to erase leftovers.
+                // Split the line into fixed-width chunks so every chunk is
+                // exactly one physical row (never relies on auto-wrap).
+                int rows = (int)((off + maxlen - 1) / maxlen);
+                if (rows < 1)
+                    rows = 1;
+
+                // Move the cursor back to the top of the previous block,
+                // then redraw and clear each row to its end.
+                if (lastRows > 0)
+                    printf("\033[%dA", lastRows);
+                for (int r = 0; r < rows; ++r) {
+                    int start = r * maxlen;
+                    int seg = (int)off - start;
+                    if (seg > maxlen)
+                        seg = maxlen;
+                    if (seg < 0)
+                        seg = 0;
                     fputc('\r', stdout);
-                    fwrite(buf, 1, off, stdout);
-                    for (int k = (int)off; k < maxlen; ++k)
-                        fputc(' ', stdout);
-                    fflush(stdout);
-                } else if (thisTime != lastProgressLog) {
-                    // Too long to overwrite safely (terminal would wrap and
-                    // \r cannot return to the first physical row). Emit the
-                    // full line as a log entry, at most once per second.
-                    lastProgressLog = thisTime;
-                    fputs(buf, stdout);
-                    fputc('\n', stdout);
-                    fflush(stdout);
+                    fwrite(buf + start, 1, seg, stdout);
+                    fputs("\033[K\n", stdout);
                 }
+                // Erase any rows left over from a taller previous block.
+                for (int r = rows; r < lastRows; ++r)
+                    fputs("\r\033[K\n", stdout);
+                if (rows > lastRows)
+                    lastRows = rows;
+                fflush(stdout);
             } else if (thisTime != lastProgressLog) {
                 // Not a tty: always log full lines, at most once per second.
                 lastProgressLog = thisTime;
@@ -647,11 +658,12 @@ void listenClients(std::vector<int> clientFd, std::vector<pid_t> clientPid,
 
             if (nextReport < elapsed) {
                 nextReport = elapsed + 10.0f;
-                printf("\n\tSummary at:   ");
+                printf("\tSummary at:   ");
                 fflush(stdout);
                 system("date"); // Printing a date
                 fflush(stdout);
                 printf("\n");
+                lastRows = 0; // cursor is now below the summary lines
                 for (size_t i = 0; i < clientErrors.size(); ++i)
                     clientErrors.at(i) = 0;
             }
