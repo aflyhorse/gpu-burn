@@ -552,7 +552,7 @@ void listenClients(std::vector<int> clientFd, std::vector<pid_t> clientPid,
                 fminf((float)(thisTime - startTime) / (float)runTime * 100.0f,
                       100.0f);
             if (g_isTty)
-                printf("\r\033[K%.1f%%  ", elapsed);
+                printf("\r\033[J%.1f%%  ", elapsed);
             else
                 printf("%.1f%%  ", elapsed);
             printf("proc'd: ");
@@ -581,6 +581,8 @@ void listenClients(std::vector<int> clientFd, std::vector<pid_t> clientPid,
                 if (i != clientCalcs.size() - 1)
                     printf("- ");
             }
+            if (!g_isTty)
+                printf("\n");
 
             fflush(stdout);
 
