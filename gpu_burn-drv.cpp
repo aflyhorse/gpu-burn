@@ -49,6 +49,8 @@
 #include <stdexcept>
 #include <string.h>
 #include <string>
+#include <cstdlib>
+#include <sys/ioctl.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -105,6 +107,17 @@ double getTime() {
 
 bool g_running = false;
 bool g_isTty = false;
+
+// Best-effort terminal column count; falls back to $COLUMNS then 80.
+static int getTerminalWidth() {
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
+        return ws.ws_col;
+    const char *cols = getenv("COLUMNS");
+    if (cols && atoi(cols) > 0)
+        return atoi(cols);
+    return 80;
+}
 
 template <class T> class GPU_Test {
   public:
@@ -495,6 +508,7 @@ void listenClients(std::vector<int> clientFd, std::vector<pid_t> clientPid,
     int changeCount;
     float nextReport = 10.0f;
     bool childReport = false;
+    size_t lastProgressLog = 0;
     while (
         (changeCount = select(maxHandle + 1, &waitHandles, NULL, NULL, NULL))) {
         size_t thisTime = time(0);
@@ -551,40 +565,81 @@ void listenClients(std::vector<int> clientFd, std::vector<pid_t> clientPid,
             float elapsed =
                 fminf((float)(thisTime - startTime) / (float)runTime * 100.0f,
                       100.0f);
-            if (g_isTty)
-                printf("\r\033[J%.1f%%  ", elapsed);
-            else
-                printf("%.1f%%  ", elapsed);
-            printf("proc'd: ");
+
+            // Build the whole line first so we know its exact length.
+            char buf[8192];
+            size_t off = 0;
+            off += snprintf(buf + off, sizeof(buf) - off, "%.1f%%  proc'd: ",
+                            elapsed);
             for (size_t i = 0; i < clientCalcs.size(); ++i) {
-                printf("%d (%.0f Gflop/s) ", clientCalcs.at(i),
-                       clientGflops.at(i));
+                if (off >= sizeof(buf) - 1)
+                    off = sizeof(buf) - 1;
+                off += snprintf(buf + off, sizeof(buf) - off,
+                                "%d (%.0f Gflop/s) ", clientCalcs.at(i),
+                                clientGflops.at(i));
                 if (i != clientCalcs.size() - 1)
-                    printf("- ");
+                    off += snprintf(buf + off, sizeof(buf) - off, "- ");
             }
-            printf("  errors: ");
+            if (off >= sizeof(buf) - 1)
+                off = sizeof(buf) - 1;
+            off += snprintf(buf + off, sizeof(buf) - off, "  errors: ");
             for (size_t i = 0; i < clientErrors.size(); ++i) {
+                if (off >= sizeof(buf) - 1)
+                    off = sizeof(buf) - 1;
                 std::string note = "%d ";
                 if (clientCalcs.at(i) == -1)
                     note += " (DIED!)";
                 else if (clientErrors.at(i))
                     note += " (WARNING!)";
 
-                printf(note.c_str(), clientErrors.at(i));
-                if (i != clientCalcs.size() - 1)
-                    printf("- ");
+                off += snprintf(buf + off, sizeof(buf) - off, note.c_str(),
+                                clientErrors.at(i));
+                if (i != clientErrors.size() - 1)
+                    off += snprintf(buf + off, sizeof(buf) - off, "- ");
             }
-            printf("  temps: ");
+            if (off >= sizeof(buf) - 1)
+                off = sizeof(buf) - 1;
+            off += snprintf(buf + off, sizeof(buf) - off, "  temps: ");
             for (size_t i = 0; i < clientTemp.size(); ++i) {
-                printf(clientTemp.at(i) != 0 ? "%d C " : "-- ",
-                       clientTemp.at(i));
-                if (i != clientCalcs.size() - 1)
-                    printf("- ");
+                if (off >= sizeof(buf) - 1)
+                    off = sizeof(buf) - 1;
+                off += snprintf(buf + off, sizeof(buf) - off,
+                                clientTemp.at(i) != 0 ? "%d C " : "-- ",
+                                clientTemp.at(i));
+                if (i != clientTemp.size() - 1)
+                    off += snprintf(buf + off, sizeof(buf) - off, "- ");
             }
-            if (!g_isTty)
-                printf("\n");
+            if (off >= sizeof(buf))
+                off = sizeof(buf) - 1;
+            buf[off] = '\0';
 
-            fflush(stdout);
+            if (g_isTty) {
+                int width = getTerminalWidth();
+                int maxlen = (width > 1) ? width - 1 : 79;
+                if ((int)off <= maxlen) {
+                    // Line fits: overwrite in place. \r alone is enough
+                    // because the line never wraps; pad to erase leftovers.
+                    fputc('\r', stdout);
+                    fwrite(buf, 1, off, stdout);
+                    for (int k = (int)off; k < maxlen; ++k)
+                        fputc(' ', stdout);
+                    fflush(stdout);
+                } else if (thisTime != lastProgressLog) {
+                    // Too long to overwrite safely (terminal would wrap and
+                    // \r cannot return to the first physical row). Emit the
+                    // full line as a log entry, at most once per second.
+                    lastProgressLog = thisTime;
+                    fputs(buf, stdout);
+                    fputc('\n', stdout);
+                    fflush(stdout);
+                }
+            } else if (thisTime != lastProgressLog) {
+                // Not a tty: always log full lines, at most once per second.
+                lastProgressLog = thisTime;
+                fputs(buf, stdout);
+                fputc('\n', stdout);
+                fflush(stdout);
+            }
 
             for (size_t i = 0; i < clientErrors.size(); ++i)
                 if (clientErrors.at(i))
